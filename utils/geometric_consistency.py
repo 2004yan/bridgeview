@@ -16,6 +16,8 @@ from utils.point_patch_alignment import (
     sample_point_patch_features_sparse,
     sample_point_patch_features_sparse_batch,
 )
+from utils.instance_target_refinement import refine_frozen_targets
+from utils.relation_gradient_mix import register_group_gradient_mix
 from utils.roma_supervision import normalize_match_confidence, subsample_matches
 
 
@@ -580,6 +582,7 @@ def _teacher_stopgrad_from_features(
     *,
     sample_weights: Optional[torch.Tensor] = None,
     target_mode: str = "cross_view",
+    target_override: Optional[Tuple[torch.Tensor, torch.Tensor]] = None,
 ) -> Dict[str, torch.Tensor]:
     """Align student views to opposite teachers or their shared spherical mean."""
     num_matches = min(feats0.shape[0], feats1.shape[0], teacher_feats0.shape[0], teacher_feats1.shape[0])
@@ -604,8 +607,12 @@ def _teacher_stopgrad_from_features(
         target0 = consensus
         target1 = consensus
     elif str(target_mode) == "cross_view":
-        target0 = teacher1
-        target1 = teacher0
+        if target_override is not None:
+            target0 = target_override[0][:num_matches].to(device=feats0.device, dtype=feats0.dtype)
+            target1 = target_override[1][:num_matches].to(device=feats1.device, dtype=feats1.dtype)
+        else:
+            target0 = teacher1
+            target1 = teacher0
         consensus = F.normalize(teacher0 + teacher1, dim=1, eps=1e-6)
     else:
         raise ValueError(f"Unsupported teacher stop-gradient target mode: {target_mode!r}")
@@ -681,6 +688,8 @@ def compute_avg_feature_batch_loss(
     teacher_feature_maps: Optional[torch.Tensor] = None,
     deduplicate_patch_pairs: bool = False,
     teacher_stopgrad_target: str = "cross_view",
+    refine_targets: bool = False,
+    group_gradient_mix: float = 0.0,
     train_retrieval_max_candidates: int = 512,
     train_retrieval_exclusion_radius: float = 14.0,
     collect_diagnostics: bool = True,
@@ -822,6 +831,50 @@ def compute_avg_feature_batch_loss(
             )
             continue
         sample_weights = weights_list[idx]
+        matches = prepared_matches[idx]
+        if float(group_gradient_mix) > 0.0 and "instance_ids0" in matches:
+            register_group_gradient_mix(
+                feats0,
+                matches["instance_ids0"],
+                matches["instance_ids1"],
+                mix_weight=float(group_gradient_mix),
+            )
+            register_group_gradient_mix(
+                feats1,
+                matches["instance_ids0"],
+                matches["instance_ids1"],
+                mix_weight=float(group_gradient_mix),
+            )
+        target_override = None
+        refinement_stats: Dict[str, torch.Tensor] = {}
+        if (
+            bool(refine_targets)
+            and str(teacher_stopgrad_target) == "cross_view"
+            and "instance_ids0" in matches
+            and "instance0" in matches
+        ):
+            refined = refine_frozen_targets(
+                teacher_feats1_list[idx],
+                teacher_feats0_list[idx],
+                teacher_feature_maps[idx * 2],
+                teacher_feature_maps[idx * 2 + 1],
+                matches["instance0"],
+                matches["instance1"],
+                mkpts0_list[idx],
+                mkpts1_list[idx],
+                matches["instance_ids0"],
+                matches["instance_ids1"],
+                image_hws0[idx],
+                image_hws1[idx],
+                patch_size=int(ro_kw.get("patch_size", 14)),
+            )
+            if refined is not None:
+                target_override = (refined["target0"], refined["target1"])
+                refinement_stats = {
+                    key: value
+                    for key, value in refined.items()
+                    if key not in ("target0", "target1")
+                }
         result, elapsed_teacher_consistency = _timed_cuda_call(
             bool(profile_loss_stage_timing),
             feature_maps.device,
@@ -832,8 +885,10 @@ def compute_avg_feature_batch_loss(
                 teacher_feats1_list[idx],
                 sample_weights=sample_weights,
                 target_mode=teacher_stopgrad_target,
+                target_override=target_override,
             ),
         )
+        result.update(refinement_stats)
         time_teacher_consistency += elapsed_teacher_consistency
         if collect_diagnostics:
             retrieval = _sampled_bidirectional_retrieval_metrics(
@@ -1015,6 +1070,26 @@ def compute_avg_feature_batch_loss(
         ).sum(),
         "margin_sum": torch.stack(
             [item.get("mean_margin", torch.tensor(0.0, device=device)) for item in pair_results]
+        ).sum(),
+        "refined_matches": torch.stack(
+            [item.get("refined_matches", torch.tensor(0, device=device)) for item in pair_results]
+        ).sum(),
+        "admitted_relations": torch.stack(
+            [item.get("admitted_relations", torch.tensor(0, device=device)) for item in pair_results]
+        ).sum(),
+        "interior_matches": torch.stack(
+            [
+                item.get("interior_matches0", torch.tensor(0.0, device=device))
+                + item.get("interior_matches1", torch.tensor(0.0, device=device))
+                for item in pair_results
+            ]
+        ).sum(),
+        "boundary_matches": torch.stack(
+            [
+                item.get("boundary_matches0", torch.tensor(0.0, device=device))
+                + item.get("boundary_matches1", torch.tensor(0.0, device=device))
+                for item in pair_results
+            ]
         ).sum(),
         **overlap_stats,
     }

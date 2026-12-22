@@ -124,6 +124,15 @@ def get_args_parser():
         choices=["cross_view", "spherical_consensus"], type=str,
     )
     parser.add_argument(
+        "--refine_targets", default=True,
+        action=argparse.BooleanOptionalAction,
+        help="Refine frozen targets with instance and boundary context.",
+    )
+    parser.add_argument(
+        "--group_gradient_mix", default=0.5, type=float,
+        help="Backward mix weight toward the identity-pair group mean gradient.",
+    )
+    parser.add_argument(
         "--deduplicate_patch_pairs", default=True,
         action=argparse.BooleanOptionalAction,
     )
@@ -1210,6 +1219,8 @@ def _pair_loss_kwargs(args) -> Dict:
         teacher_stopgrad_target=str(
             getattr(args, "teacher_stopgrad_target", "cross_view")
         ),
+        refine_targets=bool(getattr(args, "refine_targets", True)),
+        group_gradient_mix=float(getattr(args, "group_gradient_mix", 0.5)),
         train_retrieval_max_candidates=int(
             getattr(args, "train_retrieval_max_candidates", 512)
         ),
