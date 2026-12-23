@@ -13,12 +13,7 @@ def register_group_gradient_mix(
     mix_weight: float = 0.5,
     invalid_id: int = 0,
 ) -> Optional[torch.utils.hooks.RemovableHandle]:
-    """Mix each row gradient with its identity-pair group mean.
-
-    Rows are grouped by the endpoint identity pair (ids0, ids1); groups of
-    size one and rows with an invalid identity keep their pointwise
-    gradient. The forward values are unchanged.
-    """
+    """Mix each row gradient with its identity-pair group mean."""
     weight = float(mix_weight)
     if weight <= 0.0 or not feats.requires_grad:
         return None

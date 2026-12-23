@@ -187,11 +187,7 @@ def refine_frozen_targets(
     min_boundary_cells: int = 4,
     invalid_id: int = 0,
 ) -> Optional[Dict[str, torch.Tensor]]:
-    """Refine opposite-view frozen targets with instance and boundary context.
-
-    anchor0/anchor1 are the frozen opposite-view readouts that the plain
-    loss would use. Returns None when instance context is unavailable.
-    """
+    """Refine opposite-view frozen targets with instance and boundary context."""
     num = int(min(anchor0.shape[0], anchor1.shape[0], ids0.shape[0], ids1.shape[0]))
     if num < 1:
         return None
